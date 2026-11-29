@@ -1421,6 +1421,7 @@ async function renderShopping() {
 
   nodes.push(h('div', { class: 'row wrap' },
     h('button', { class: 'primary grow', onclick: () => openOda(list) }, '🛒 Fyll Oda-handlekurven'),
+    h('button', { class: 'grow', title: 'Kopier det som ikke er krysset av, klart til å lime inn i en chat', onclick: () => copyShoppingList(list) }, '📋 Kopier liste'),
     h('button', {
       class: 'grow',
       onclick: () => {
@@ -1470,6 +1471,42 @@ async function renderShopping() {
         h('button', { class: 'small', onclick: () => run(async () => { await api('PATCH', `/pantry/${i.pantry_id}`, { in_stock: false }); await reload(); }) }, 'Tomt'))))));
   }
   view.replaceChildren(...nodes);
+}
+
+/** The shopping list as text for a chat (Telegram and the like): what is left to buy,
+ *  grouped like on screen. Plain text with emoji headings, so it looks right everywhere. */
+function shoppingText(list) {
+  const icon = (g) => ({ [SHARED]: '🔁', [OUT]: '🧂', [EXTRA]: '➕' }[g] || '🍽️');
+  const line = (i) => {
+    if (i.mixed_units) {
+      const amounts = i.amounts.filter((a) => a.quantity != null).map((a) => [niceQty(a.quantity), a.unit].filter(Boolean).join(' '));
+      return amounts.length ? `${i.name} (${amounts.join(' + ')})` : i.name;
+    }
+    const text = [niceQty(i.quantity), i.unit, i.name].filter(Boolean).join(' ');
+    return i.more ? `${text} + litt til` : text;
+  };
+  const groups = groupBuy({ ...list, buy: list.buy.filter((i) => !i.checked) });
+  if (!groups.length) return '';
+  const out = [`🛒 Handleliste ${fmtShort(list.start)} – ${fmtShort(list.end)}`];
+  for (const [group, items] of groups) {
+    out.push('', `${icon(group)} ${group === SHARED ? 'Til flere retter' : group}`);
+    for (const i of items) out.push(`• ${line(i)}`);
+  }
+  return out.join('\n');
+}
+
+async function copyShoppingList(list) {
+  const text = shoppingText(list);
+  if (!text) return toast('Ingenting å kopiere – alt er krysset av');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Lista er kopiert – lim den inn i chatten');
+  } catch {
+    // No clipboard access (old browser, or not allowed): show the text to copy by hand.
+    const box = h('textarea', { value: text, rows: Math.min(20, text.split('\n').length + 1), readOnly: true });
+    openDialog('Kopier lista', [h('p', { class: 'muted' }, 'Merk alt og kopier.'), box]);
+    box.select();
+  }
 }
 
 // ---------------------------------------------------------------------- Oda
