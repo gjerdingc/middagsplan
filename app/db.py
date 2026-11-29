@@ -109,6 +109,13 @@ def capitalize_first(name: str) -> str:
     return name[:1].upper() + name[1:]
 
 
+def scale(servings, recipe_servings):
+    """How much to multiply a recipe's amounts by for a dinner of `servings` portions."""
+    if not servings or not recipe_servings:
+        return 1.0
+    return servings / recipe_servings
+
+
 def _add_columns(c, table, columns):
     existing = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
     for name, decl in columns:
@@ -162,6 +169,8 @@ def init():
         _add_columns(
             c, "plan", [("gcal_event_id", "TEXT"), ("gcal_calendar_id", "TEXT"), ("gcal_error", "TEXT")]
         )
+        # How many portions this dinner is for. Empty means as many as the recipe makes.
+        _add_columns(c, "plan", [("servings", "INTEGER")])
 
 
 def get_setting(c, key, default=None):
@@ -183,7 +192,8 @@ def set_setting(c, key, value):
 def log_day(c, day):
     """Writes (or removes) the history record for one day from the plan as it is now."""
     row = c.execute(
-        "SELECT p.recipe_id, p.note, r.name AS recipe_name, m.name AS cook_name FROM plan p "
+        "SELECT p.recipe_id, p.note, p.servings, r.servings AS recipe_servings, "
+        "r.name AS recipe_name, m.name AS cook_name FROM plan p "
         "LEFT JOIN recipes r ON r.id = p.recipe_id LEFT JOIN members m ON m.id = p.cook_id "
         "WHERE p.date=?",
         (day,),
@@ -191,8 +201,14 @@ def log_day(c, day):
     if not row or not (row["recipe_name"] or row["note"]):
         c.execute("DELETE FROM dinner_log WHERE date=?", (day,))
         return
+    factor = scale(row["servings"], row["recipe_servings"])
     ingredients = [
-        {"name": i["name"], "quantity": i["quantity"], "unit": i["unit"], "side": bool(i["side"])}
+        {
+            "name": i["name"],
+            "quantity": None if i["quantity"] is None else i["quantity"] * factor,
+            "unit": i["unit"],
+            "side": bool(i["side"]),
+        }
         for i in c.execute(
             "SELECT name, quantity, unit, side FROM recipe_ingredients WHERE recipe_id=? "
             "ORDER BY position, id",

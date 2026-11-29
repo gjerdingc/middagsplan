@@ -409,6 +409,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 /* A quiet pill button, e.g. "Endre" on a recipe */
 .pill { flex: none; min-height: 0; padding: 3px 12px; border-radius: 999px; font-size: .82rem; font-weight: 600; color: var(--muted); background: transparent; border: 1px solid var(--line); }
 .pill:hover { border-color: var(--muted); }
+.stepper { display: inline-flex; align-items: center; gap: 8px; }
+.stepper .pill { min-width: 34px; padding: 3px 0; font-size: 1rem; }
+.stepper .pill:disabled { opacity: .4; cursor: default; }
+.stepper-n { min-width: 6.5em; text-align: center; font-weight: 600; }
 
 /* Small header between dishes in "Må kjøpes" */
 .buy-group { margin: 14px 0 2px; padding-bottom: 4px; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--accent-ink); border-bottom: 1px solid var(--line); }

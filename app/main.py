@@ -500,6 +500,7 @@ class PlanIn(BaseModel):
     recipe_id: int | None = None
     note: str = ""
     cook_id: int | None = None
+    servings: int | None = None  # empty: as many as the recipe makes
 
 
 def _parse_date(value: str) -> date:
@@ -517,7 +518,8 @@ def get_plan(start: str, days: int = 7):
         return [
             dict(r)
             for r in c.execute(
-                "SELECT p.*, r.name AS recipe_name, r.prep_min, r.cook_min "
+                "SELECT p.*, r.name AS recipe_name, r.prep_min, r.cook_min, "
+                "r.servings AS recipe_servings "
                 "FROM plan p LEFT JOIN recipes r ON r.id = p.recipe_id "
                 "WHERE p.date BETWEEN ? AND ? ORDER BY p.date",
                 (first.isoformat(), last.isoformat()),
@@ -535,13 +537,22 @@ def set_plan(day: str, body: PlanIn):
                 gcal.forget_event(c, day)
             c.execute("DELETE FROM plan WHERE date=?", (day,))
         else:
-            old = c.execute("SELECT recipe_id, shopped FROM plan WHERE date=?", (day,)).fetchone()
+            servings = max(1, min(body.servings, 99)) if body.servings else None
+            old = c.execute(
+                "SELECT p.recipe_id, p.shopped, p.servings, r.servings AS recipe_servings "
+                "FROM plan p LEFT JOIN recipes r ON r.id = p.recipe_id WHERE p.date=?",
+                (day,),
+            ).fetchone()
             shopped = old["shopped"] if old and old["recipe_id"] == body.recipe_id else 0
+            # More portions than were shopped for: the extra goes back on the shopping list.
+            # Fewer is fine; there is enough at home already.
+            if shopped and old["recipe_servings"] and (servings or old["recipe_servings"]) > (old["servings"] or old["recipe_servings"]):
+                shopped = 0
             c.execute(
-                "INSERT INTO plan(date, recipe_id, note, cook_id, shopped) VALUES(?,?,?,?,?) "
+                "INSERT INTO plan(date, recipe_id, note, cook_id, shopped, servings) VALUES(?,?,?,?,?,?) "
                 "ON CONFLICT(date) DO UPDATE SET recipe_id=excluded.recipe_id, note=excluded.note, "
-                "cook_id=excluded.cook_id, shopped=excluded.shopped",
-                (day, body.recipe_id, note, body.cook_id, shopped),
+                "cook_id=excluded.cook_id, shopped=excluded.shopped, servings=excluded.servings",
+                (day, body.recipe_id, note, body.cook_id, shopped, servings),
             )
         if day < today().isoformat():  # a past day changed afterwards: history follows
             db.log_day(c, day)
@@ -562,7 +573,8 @@ def build_shopping(c, days: int):
     dinners = [
         dict(r)
         for r in c.execute(
-            "SELECT p.date, p.recipe_id, p.shopped, r.name FROM plan p "
+            "SELECT p.date, p.recipe_id, p.shopped, p.servings, r.servings AS recipe_servings, "
+            "r.name FROM plan p "
             "JOIN recipes r ON r.id = p.recipe_id WHERE p.date BETWEEN ? AND ? ORDER BY p.date",
             (first.isoformat(), last.isoformat()),
         )
@@ -575,6 +587,8 @@ def build_shopping(c, days: int):
     for d in dinners:
         if d["shopped"]:
             continue
+        # Amounts follow the number of portions planned for that day.
+        factor = db.scale(d["servings"], d["recipe_servings"])
         for ing in c.execute(
             "SELECT name, quantity, unit, side FROM recipe_ingredients WHERE recipe_id=? "
             "ORDER BY position",
@@ -613,13 +627,13 @@ def build_shopping(c, days: int):
                     {
                         "recipe": d["name"],
                         "date": d["date"],
-                        "quantity": ing["quantity"],
+                        "quantity": None if ing["quantity"] is None else ing["quantity"] * factor,
                         "unit": ing["unit"],
                         "side": bool(ing["side"]),
                     }
                 )
             elif ing["quantity"] is not None:
-                same["quantity"] = (same["quantity"] or 0) + ing["quantity"]
+                same["quantity"] = (same["quantity"] or 0) + ing["quantity"] * factor
             if d["name"] not in item["recipes"]:
                 item["recipes"].append(d["name"])
 

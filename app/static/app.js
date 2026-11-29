@@ -125,22 +125,62 @@ function ingredientGroups(list, draw, listClass) {
 const ingNote = (i) => i.note && h('span', { class: 'ing-note' }, i.note);
 
 const qtyText = (q) => (q == null ? '' : String(Math.round(q * 100) / 100));
-const itemText = (i) => [qtyText(i.quantity), i.unit, i.name].filter(Boolean).join(' ');
+const itemText = (i) => [niceQty(i.quantity), i.unit, i.name].filter(Boolean).join(' ');
 /** Shopping list text: amounts per dinner are shown, never added up ("2 × 400 g Kjøttdeig"). */
 function buyText(i) {
   // Amounts in the same unit are added up by the server; the amount for each dish is shown
   // under the name. With different units, only the name is shown here.
   if (i.mixed_units || i.quantity == null) return i.name;
-  return [[shopQty(i.quantity), i.unit, i.name].filter(Boolean).join(' '),
+  return [[niceQty(i.quantity), i.unit, i.name].filter(Boolean).join(' '),
     i.more && h('span', { class: 'more', title: 'En av middagene har ikke mengde for denne' }, ' + mer')];
 }
-/** Amounts in the shopping list, with halves and quarters as fractions: ½ stk, 1½ dl. */
-function shopQty(q) {
+/** Amounts as you would measure them: halves and quarters as fractions (½ stk, 1½ dl),
+ *  and large amounts in whole numbers, so a scaled 437.5 g reads 438 g. */
+function niceQty(q) {
   if (q == null) return '';
+  if (q >= 50) return String(Math.round(q));
   const whole = Math.floor(q + 1e-9);
   const frac = { 0.25: '¼', 0.5: '½', 0.75: '¾' }[Math.round((q - whole) * 100) / 100];
   if (frac) return `${whole || ''}${frac}`;
   return qtyText(q).replace('.', ',');
+}
+
+/** A recipe's ingredients with the amounts for `servings` portions instead of the recipe's own. */
+const scaleIngredients = (r, servings) => r.ingredients.map((i) => ({
+  ...i, quantity: i.quantity == null || !r.servings ? i.quantity : i.quantity * servings / r.servings,
+}));
+
+/** − 4 porsjoner +. Calls `onChange(n)` on every step. */
+function servingsStepper(value, onChange) {
+  let n = value;
+  const label = h('span', { class: 'stepper-n', 'aria-live': 'polite' });
+  const minus = h('button', { type: 'button', class: 'pill', 'aria-label': 'Færre porsjoner', onclick: () => step(-1) }, '−');
+  const plus = h('button', { type: 'button', class: 'pill', 'aria-label': 'Flere porsjoner', onclick: () => step(1) }, '+');
+  const show = () => { label.textContent = `${n} ${n === 1 ? 'porsjon' : 'porsjoner'}`; minus.disabled = n <= 1; plus.disabled = n >= 99; };
+  function step(d) { n = Math.max(1, Math.min(99, n + d)); show(); onChange(n); }
+  show();
+  return h('div', { class: 'stepper' }, minus, label, plus);
+}
+
+/** Saves the portions for a planned dinner `p` on `date`, a moment after the last step. */
+function servingsSaver(date, p) {
+  let timer;
+  return (n, base) => {
+    p.servings = n === base ? null : n;  // as many as the recipe makes: nothing to remember
+    clearTimeout(timer);
+    timer = setTimeout(() => run(async () => {
+      const res = await api('PUT', `/plan/${date}`, { recipe_id: p.recipe_id, note: p.note || '', cook_id: p.cook_id ?? null, servings: p.servings });
+      if (res.gcal_error) toast(`Lagret, men kalenderen ble ikke oppdatert: ${res.gcal_error}`);
+      if (currentTab() === 'week') await renderWeek();
+    }), 600);
+  };
+}
+
+/** The line under the stepper saying what the amounts are for. */
+function servingsHint(r, n, planned) {
+  if (n === r.servings) return '';
+  const base = `Mengdene er regnet om fra ${r.servings} porsjoner.`;
+  return planned ? `${base} Handlelista bruker ${n}.` : `${base} Bare her – planlegg middagen for å få det med på handlelista.`;
 }
 
 /** How many packs to suggest at Oda: one per dinner that needs an amount of it. */
@@ -164,7 +204,7 @@ function useChips(i, { always = false } = {}) {
   }
   if (!i.amounts || i.amounts.length < (always ? 1 : 2)) return null;
   return h('div', { class: 'uses' }, i.amounts.map((a) => {
-    const amount = [shopQty(a.quantity), a.unit].filter(Boolean).join(' ');
+    const amount = [niceQty(a.quantity), a.unit].filter(Boolean).join(' ');
     const what = a.side ? `tilbehør · ${a.recipe}` : a.quantity == null && i.quantity != null ? `${a.recipe} · uten mengde` : a.recipe;
     return h('span', { class: 'use' }, amount && h('b', null, amount), amount && ' ', what);
   }));
@@ -439,11 +479,12 @@ function dayCard(date) {
   card.append(h('div', { class: 'row' },
     h('button', {
       class: 'dish grow',
-      onclick: () => (p.recipe_id ? openRecipe(p.recipe_id) : openPicker(date)),
+      onclick: () => (p.recipe_id ? openRecipe(p.recipe_id, date) : openPicker(date)),
     }, p.recipe_name || p.note),
     p.recipe_id && h('button', { class: 'pill', title: 'Vis oppskriften stort, til bruk på kjøkkenet', onclick: () => openCook(p.recipe_id, date) }, '👩‍🍳 Lag maten')));
   const meta = [];
   if (total) meta.push(`${timeText(p)} · start senest ${startBy(total)}`);
+  if (p.recipe_id && p.servings) meta.push(`${p.servings} porsjoner`);
   if (p.recipe_id && p.note) meta.push(p.note);
   if (meta.length || p.shopped) {
     card.append(h('div', { class: 'muted' }, meta.join(' · '), p.shopped ? h('span', { class: 'badge ok', style: 'margin-left:6px' }, 'handlet') : null));
@@ -466,7 +507,7 @@ function dayCard(date) {
 
 async function savePlan(date, patch) {
   const cur = weekPlan[date] || {};
-  const body = { recipe_id: cur.recipe_id ?? null, note: cur.note || '', cook_id: cur.cook_id ?? null, ...patch };
+  const body = { recipe_id: cur.recipe_id ?? null, note: cur.note || '', cook_id: cur.cook_id ?? null, servings: cur.servings ?? null, ...patch };
   await run(async () => {
     const res = await api('PUT', `/plan/${date}`, body);
     closeDialog();
@@ -614,28 +655,43 @@ function renderMarkdown(src) {
   return h('div', { class: 'md' }, blocks);
 }
 
-function openRecipe(id) {
+/** Shows a recipe. From a planned day (`date`), the portions are that dinner's and changing them is saved. */
+function openRecipe(id, date) {
   const r = S.recipes.find((x) => x.id === id);
   if (!r) return;
+  const p = date && weekPlan[date] && weekPlan[date].recipe_id === id ? weekPlan[date] : null;
+  const save = p && servingsSaver(date, p);
+  let n = (p && p.servings) || r.servings;
   const total = r.prep_min + r.cook_min;
+  const hint = h('div', { class: 'muted' });
+  const ingredients = h('div', { class: 'card' });
+  const draw = () => {
+    const list = scaleIngredients(r, n);
+    hint.textContent = servingsHint(r, n, Boolean(p));
+    hint.hidden = !hint.textContent;
+    ingredients.replaceChildren(...[
+      h('div', { class: 'section-title', style: 'margin:0 0 6px' }, 'Ingredienser'),
+      list.some((i) => !i.side)
+        ? ingredientGroups(list.filter((i) => !i.side),
+          (i) => h('div', { class: 'item' }, h('span', null, itemText(i)), ingNote(i)), 'list')
+        : h('div', { class: 'muted' }, 'Ingen ingredienser lagt inn.')].flat(Infinity).filter(Boolean));
+  };
+  draw();
   openDialog(r.name, [
     h('div', { class: 'row', style: 'align-items:flex-start' },
-      h('div', { class: 'muted grow' }, [timeText(r), total ? `${mins(total)} totalt` : '', `${r.servings} porsjoner`].filter(Boolean).join(' · ')),
+      h('div', { class: 'muted grow' }, [timeText(r), total ? `${mins(total)} totalt` : ''].filter(Boolean).join(' · ')),
       h('button', { class: 'pill', onclick: () => openRecipeForm(null, { copyOf: r }), title: 'Lag en ny oppskrift med denne som utgangspunkt' }, '⧉ Kopier'),
       h('button', { class: 'pill', onclick: () => openRecipeForm(r) }, '✎ Endre')),
-    h('div', { class: 'card' },
-      h('div', { class: 'section-title', style: 'margin:0 0 6px' }, 'Ingredienser'),
-      r.ingredients.some((i) => !i.side)
-        ? ingredientGroups(r.ingredients.filter((i) => !i.side),
-          (i) => h('div', { class: 'item' }, h('span', null, itemText(i)), ingNote(i)), 'list')
-        : h('div', { class: 'muted' }, 'Ingen ingredienser lagt inn.')),
+    h('div', { class: 'row wrap' }, servingsStepper(n, (v) => { n = v; draw(); if (save) save(v, r.servings); })),
+    hint,
+    ingredients,
     r.ingredients.some((i) => i.side) && h('div', { class: 'card' },
       h('div', { class: 'section-title', style: 'margin:0 0 6px' }, 'Tilbehør på bordet'),
       h('div', { class: 'chips' }, r.ingredients.filter((i) => i.side).map((i) => h('span', { class: 'tag plain' }, i.name)))),
     r.instructions && h('div', { class: 'card' },
       h('div', { class: 'section-title', style: 'margin:0 0 6px' }, 'Slik gjør du'),
       renderMarkdown(r.instructions)),
-    h('button', { class: 'primary', onclick: () => openCook(r.id) }, '👩‍🍳 Lag maten'),
+    h('button', { class: 'primary', onclick: () => openCook(r.id, p ? date : undefined) }, '👩‍🍳 Lag maten'),
   ]);
 }
 
@@ -863,21 +919,34 @@ async function renderCook() {
     cook && `${cook} lager mat`,
     timeText(r),
     total && date === S.today ? `start senest ${startBy(total)}` : '',
-    `${r.servings} porsjoner`,
   ].filter(Boolean).join(' · ');
 
-  const main = r.ingredients.filter((i) => !i.side);
+  // Portions: the planned dinner's, and changing them here is saved to the plan.
+  const planned = plan && plan.recipe_id === r.id ? plan : null;
+  const save = planned && servingsSaver(date, planned);
+  let servings = (planned && planned.servings) || r.servings;
   const sides = r.ingredients.filter((i) => i.side);
-  const ingredients = h('section', { class: 'card cook-ings' },
-    h('div', { class: 'section-title' }, 'Ingredienser'),
-    main.length
+  const hint = h('div', { class: 'muted' });
+  const list = h('div');
+  const drawIngredients = () => {
+    const main = scaleIngredients(r, servings).filter((i) => !i.side);
+    hint.textContent = servingsHint(r, servings, Boolean(planned));
+    hint.hidden = !hint.textContent;
+    list.replaceChildren(...[main.length
       ? ingredientGroups(main, (i, n) => {
-        const amount = [qtyText(i.quantity), i.unit].filter(Boolean).join(' ');
+        const amount = [niceQty(i.quantity), i.unit].filter(Boolean).join(' ');
         return tickable(h('div', { class: 'cook-ing', role: 'button' },
           h('span', { class: 'box', 'aria-hidden': 'true' }),
           h('span', null, amount && h('strong', null, amount + ' '), i.name, i.note && ' ', ingNote(i))), `i${n}`);
       }, 'cook-list')
-      : h('div', { class: 'muted' }, 'Ingen ingredienser lagt inn.'),
+      : h('div', { class: 'muted' }, 'Ingen ingredienser lagt inn.')].flat(Infinity).filter(Boolean));
+  };
+  drawIngredients();
+  const ingredients = h('section', { class: 'card cook-ings' },
+    h('div', { class: 'section-title' }, 'Ingredienser'),
+    h('div', { class: 'row wrap' }, servingsStepper(servings, (v) => { servings = v; drawIngredients(); if (save) save(v, r.servings); })),
+    hint,
+    list,
     sides.length > 0 && h('div', { class: 'section-title', style: 'margin-top:14px' }, 'Tilbehør på bordet'),
     sides.length > 0 && h('div', { class: 'chips' }, sides.map((i) => h('span', { class: 'tag plain' }, i.name))));
 
