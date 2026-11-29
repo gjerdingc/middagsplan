@@ -1473,10 +1473,10 @@ async function renderShopping() {
   view.replaceChildren(...nodes);
 }
 
-/** The shopping list as text for a chat (Telegram and the like): what is left to buy,
- *  grouped like on screen. Plain text with emoji headings, so it looks right everywhere. */
+/** The shopping list for a chat (Telegram and the like): what is left to buy, grouped like
+ *  on screen, with bold headings. Returns `{ text, html }`: Telegram turns **this** in plain
+ *  text into bold when the message is sent; apps that paste formatted text use the html. */
 function shoppingText(list) {
-  const icon = (g) => ({ [SHARED]: '🔁', [OUT]: '🧂', [EXTRA]: '➕' }[g] || '🍽️');
   const line = (i) => {
     if (i.mixed_units) {
       const amounts = i.amounts.filter((a) => a.quantity != null).map((a) => [niceQty(a.quantity), a.unit].filter(Boolean).join(' '));
@@ -1486,24 +1486,35 @@ function shoppingText(list) {
     return i.more ? `${text} + litt til` : text;
   };
   const groups = groupBuy({ ...list, buy: list.buy.filter((i) => !i.checked) });
-  if (!groups.length) return '';
-  const out = [`🛒 Handleliste ${fmtShort(list.start)} – ${fmtShort(list.end)}`];
+  if (!groups.length) return null;
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const text = [], html = [];
+  const heading = (t) => { text.push(`**${t}**`); html.push(`<b>${esc(t)}</b>`); };
+  heading(`Handleliste ${fmtShort(list.start)} – ${fmtShort(list.end)}`);
   for (const [group, items] of groups) {
-    out.push('', `${icon(group)} ${group === SHARED ? 'Til flere retter' : group}`);
-    for (const i of items) out.push(`• ${line(i)}`);
+    text.push(''); html.push('');
+    heading(group === SHARED ? 'Til flere retter' : group);
+    for (const i of items) { text.push(`• ${line(i)}`); html.push(`• ${esc(line(i))}`); }
   }
-  return out.join('\n');
+  return { text: text.join('\n'), html: html.join('<br>') };
 }
 
 async function copyShoppingList(list) {
-  const text = shoppingText(list);
-  if (!text) return toast('Ingenting å kopiere – alt er krysset av');
+  const out = shoppingText(list);
+  if (!out) return toast('Ingenting å kopiere – alt er krysset av');
   try {
-    await navigator.clipboard.writeText(text);
+    if (window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([out.text], { type: 'text/plain' }),
+        'text/html': new Blob([out.html], { type: 'text/html' }),
+      })]);
+    } else {
+      await navigator.clipboard.writeText(out.text);
+    }
     toast('Lista er kopiert – lim den inn i chatten');
   } catch {
     // No clipboard access (old browser, or not allowed): show the text to copy by hand.
-    const box = h('textarea', { value: text, rows: Math.min(20, text.split('\n').length + 1), readOnly: true });
+    const box = h('textarea', { value: out.text, rows: Math.min(20, out.text.split('\n').length + 1), readOnly: true });
     openDialog('Kopier lista', [h('p', { class: 'muted' }, 'Merk alt og kopier.'), box]);
     box.select();
   }
